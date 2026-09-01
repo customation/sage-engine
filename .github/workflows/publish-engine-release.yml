@@ -94,23 +94,11 @@ jobs:
             exe: sage-engine
             capi: libbgsage_capi.dylib
             capi_built: build/libbgsage_capi.dylib
-          - os: macos-15-intel
-            platform: macos-x86_64
-            exe: sage-engine
-            capi: libbgsage_capi.dylib
-            capi_built: build/libbgsage_capi.dylib
-    runs-on: ${{ matrix.os }}
-    # The Apple signing credentials are secrets of this environment rather than
-    # of the repository, so they can only be read from main or a v* tag. This
-    # repository is PUBLIC: a repository-level signing secret would be readable
-    # by any workflow on any branch a collaborator can push. Losing a signing
-    # credential is not a rotation — it is a revoked certificate and malware
-    # signed in our name.
-    environment: release
-    defaults:
-      run:
-        # Git Bash on the Windows runner, so one script serves both platforms.
-        shell: bash
+          # NO macos-x86_64. pglite-oxide ships no Apple-Intel ahead-of-time
+          # runtime, so the app starts there and cannot open its own database
+          # (local-cloud-parity.md, where it was dropped from the app's own
+          # matrix). Publishing an engine for a platform that cannot store a
+          # match is build time spent on a download nobody can use.
 
     steps:
       - uses: actions/checkout@v4
