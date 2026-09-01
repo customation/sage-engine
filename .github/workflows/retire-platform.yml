@@ -1,0 +1,117 @@
+name: Retire a platform
+
+# Removes every published and staged artifact for one platform token.
+#
+# There is no other way to do this. A release job only ever writes the platforms
+# in its own matrix, and the notarization poller only prunes superseded versions
+# of a platform it just published. So the moment a platform leaves the matrix,
+# whatever it last published becomes permanent: nothing builds it, and nothing
+# deletes it. The catalogue is composed from exactly those objects, so the app
+# goes on offering a download for a platform we no longer ship.
+#
+# That is how macos-x86_64 outlived its own removal from the release matrix.
+#
+# Manual by design, and it takes the platform token as a required input rather
+# than reading it from anywhere: this deletes from the bucket the app downloads
+# AND EXECUTES from, and a job that could infer its own target is a job that can
+# infer the wrong one. It lists what it will delete before deleting it, so the
+# run log is the record of what was removed.
+#
+# Deletes from BOTH prefixes. A platform can have an archive sitting in staging
+# awaiting Apple, and leaving it there means the poller would publish the
+# platform again the next time it runs — undoing this.
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "Platform token to retire, e.g. macos-x86_64"
+        required: true
+        type: string
+      confirm:
+        description: 'Type the platform token again to confirm'
+        required: true
+        type: string
+
+env:
+  ENGINE_ID: sage
+  S3_ENDPOINT: https://s3.fr-par.scw.cloud
+  S3_BUCKET: gammonbase-assets-prod
+  ENGINES_PREFIX: engines
+  STAGING_PREFIX: staging/engines
+
+jobs:
+  retire:
+    runs-on: ubuntu-latest
+    # The bucket credentials are secrets of this environment, not of the
+    # repository, which is public.
+    environment: release
+    steps:
+      - name: Retire
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCW_OBJECT_STORAGE_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCW_OBJECT_STORAGE_SECRET_KEY }}
+          AWS_DEFAULT_REGION: fr-par
+          PLATFORM: ${{ inputs.platform }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+
+          if [ "$PLATFORM" != "$CONFIRM" ]; then
+            echo "::error::platform and confirm differ ('$PLATFORM' vs '$CONFIRM'); nothing deleted"
+            exit 1
+          fi
+
+          # A token, not a path. Anything else could reach outside the platform
+          # directory it is supposed to name.
+          case "$PLATFORM" in
+            *[!a-z0-9_-]* | "" )
+              echo "::error::'$PLATFORM' is not a platform token"
+              exit 1 ;;
+          esac
+
+          DOOMED=""
+          for prefix in "$ENGINES_PREFIX/$ENGINE_ID" "$STAGING_PREFIX/$ENGINE_ID"; do
+            keys="$(aws s3api list-objects-v2 --bucket "$S3_BUCKET" --prefix "$prefix/" \
+              --endpoint-url "$S3_ENDPOINT" --query 'Contents[].Key' --output text \
+              | tr '\t' '\n' | tr -d '\r' | grep "/$PLATFORM/" || true)"
+            DOOMED="$DOOMED$keys"$'\n'
+          done
+          DOOMED="$(echo "$DOOMED" | grep . || true)"
+
+          if [ -z "$DOOMED" ]; then
+            echo "Nothing published or staged for $ENGINE_ID on $PLATFORM."
+            echo "### $ENGINE_ID: nothing to retire for \`$PLATFORM\`" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # Listed before anything is removed, so the run log says what was
+          # there rather than only what is gone.
+          echo "About to delete:"
+          echo "$DOOMED" | sed 's/^/  /'
+
+          echo "$DOOMED" | while read -r key; do
+            [ -n "$key" ] || continue
+            aws s3 rm "s3://$S3_BUCKET/$key" --endpoint-url "$S3_ENDPOINT"
+          done
+
+          # The catalogue is composed on read, so a key that survives is a
+          # release still on offer. Checked rather than assumed.
+          LEFT="$(aws s3api list-objects-v2 --bucket "$S3_BUCKET" \
+            --prefix "$ENGINES_PREFIX/$ENGINE_ID/" \
+            --endpoint-url "$S3_ENDPOINT" --query 'Contents[].Key' --output text \
+            | tr '\t' '\n' | tr -d '\r' | grep "/$PLATFORM/" || true)"
+          if [ -n "$LEFT" ]; then
+            echo "::error::still present after deletion:"
+            echo "$LEFT"
+            exit 1
+          fi
+
+          {
+            echo "### $ENGINE_ID: retired \`$PLATFORM\`"
+            echo
+            echo "Deleted:"
+            echo '```'
+            echo "$DOOMED"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
