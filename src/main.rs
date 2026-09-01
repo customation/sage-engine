@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Customation AS
-//! sage-engine-server — the Open Sage engine as a Backgammon Engine
+//! sage-engine — the Open Sage engine as a Backgammon Engine
 //! Protocol daemon: JSON-RPC 2.0 over stdio, evaluations via
 //! libbgsage_capi.
 //!
@@ -54,7 +54,7 @@ const CAPI_LIB_FILENAME: &str = "libbgsage_capi.dylib";
 #[cfg(all(unix, not(target_os = "macos")))]
 const CAPI_LIB_FILENAME: &str = "libbgsage_capi.so";
 
-const BUILD_NAME: &str = concat!("sage-engine-server ", env!("CARGO_PKG_VERSION"));
+const BUILD_NAME: &str = concat!("sage-engine ", env!("CARGO_PKG_VERSION"));
 
 const EXIT_CONFIG_ERROR: i32 = 2;
 
@@ -68,7 +68,7 @@ struct Args {
 
 fn usage() -> String {
     format!(
-        "usage: sage-engine-server [{FLAG_CAPI_LIB} <path>] [{FLAG_WEIGHTS_DIR} <dir>] \
+        "usage: sage-engine [{FLAG_CAPI_LIB} <path>] [{FLAG_WEIGHTS_DIR} <dir>] \
          [{FLAG_BEAROFF_DB} <path> | {FLAG_NO_BEAROFF_DB}] [{FLAG_THREADS} <n>]\n\
          Defaults: engine library {CAPI_LIB_FILENAME} next to the executable (or \
          ${ENV_CAPI_LIB}), weights in <exe dir>/{DEFAULT_WEIGHTS_SUBDIR}, bearoff DB \
@@ -150,7 +150,7 @@ fn build_pool(args: &Args) -> Result<EnginePool, String> {
     let weights = WeightSet::stage9(&weights_dir, bearoff_db.as_deref())?;
 
     eprintln!(
-        "sage-engine-server {}: capi {} from {}, weights {}",
+        "sage-engine {}: capi {} from {}, weights {}",
         env!("CARGO_PKG_VERSION"),
         capi.version(),
         lib_path.display(),

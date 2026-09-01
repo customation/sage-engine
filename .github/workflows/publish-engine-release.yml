@@ -60,12 +60,12 @@ jobs:
         include:
           - os: windows-latest
             platform: windows-x86_64
-            exe: sage-engine-server.exe
+            exe: sage-engine.exe
             capi: bgsage_capi.dll
             capi_built: build/Release/bgsage_capi.dll
           - os: ubuntu-latest
             platform: linux-x86_64
-            exe: sage-engine-server
+            exe: sage-engine
             capi: libbgsage_capi.so
             capi_built: build/libbgsage_capi.so
           # ARM64. Nothing in bgsage needed changing for this: neural_net.cpp
@@ -78,7 +78,7 @@ jobs:
           # waiting on Apple.
           - os: ubuntu-24.04-arm
             platform: linux-aarch64
-            exe: sage-engine-server
+            exe: sage-engine
             capi: libbgsage_capi.so
             capi_built: build/libbgsage_capi.so
           # macOS. Proven by verify-macos-build.yml before these rows existed:
@@ -91,12 +91,12 @@ jobs:
           # and gmp by absolute path and cannot ship until those travel with it.
           - os: macos-latest
             platform: macos-aarch64
-            exe: sage-engine-server
+            exe: sage-engine
             capi: libbgsage_capi.dylib
             capi_built: build/libbgsage_capi.dylib
           - os: macos-15-intel
             platform: macos-x86_64
-            exe: sage-engine-server
+            exe: sage-engine
             capi: libbgsage_capi.dylib
             capi_built: build/libbgsage_capi.dylib
     runs-on: ${{ matrix.os }}

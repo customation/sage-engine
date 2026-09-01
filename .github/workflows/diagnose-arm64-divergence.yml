@@ -69,7 +69,7 @@ jobs:
       - name: Stage the weights and bearoff database
         run: |
           mkdir -p stage/models stage/data
-          cp target/release/sage-engine-server stage/
+          cp target/release/sage-engine stage/
           cp bgsage/models/sl_s9_*.weights.best stage/models/
           cp bgsage/data/bearoff_1sided.db stage/data/
 
@@ -135,7 +135,7 @@ jobs:
             # and the value go into the table below.
             set +e
             OUT="$(python3 tests/e2e/run_e2e.py \
-                    "stage/sage-engine-server" \
+                    "stage/sage-engine" \
                     "stage/$LIBNAME" \
                     "stage/models" \
                     "stage/data/bearoff_1sided.db" 2>&1)"

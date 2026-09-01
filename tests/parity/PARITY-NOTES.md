@@ -95,6 +95,6 @@ prefilter (the 5340 unified binding) — port args exactly.
 
 Fix capi.cpp (bgsage clone, branch `capi`, uncommitted), then rerun:
   MSYS_NO_PATHCONV=1 docker run --rm -v "C:\git\github\customation:/work" \
-    rust:1-trixie sh /work/sage-engine-server/tests/parity/parity_container.sh
+    rust:1-trixie sh /work/sage-engine/tests/parity/parity_container.sh
 Do NOT loosen tolerances — every N-ply mismatch so far was a real
 code-path divergence, not float noise.

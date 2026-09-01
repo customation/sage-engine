@@ -1,4 +1,4 @@
-# sage-engine-server
+# sage-engine
 
 The [Open Sage](https://github.com/markbgsage/bgsage) backgammon engine
 as a standalone analysis daemon: JSON-RPC 2.0 over stdin/stdout, speaking
@@ -41,14 +41,14 @@ bgsage fork) at runtime. Default layout next to the executable, every
 path overridable:
 
 ```
-sage-engine-server[.exe]
+sage-engine[.exe]
 libbgsage_capi.so | bgsage_capi.dll | libbgsage_capi.dylib
 models/sl_s9_*.weights.best        (15 files)
 data/bearoff_1sided.db
 ```
 
 ```
-sage-engine-server [--capi-lib <path>] [--weights-dir <dir>]
+sage-engine [--capi-lib <path>] [--weights-dir <dir>]
                    [--bearoff-db <path> | --no-bearoff-db]
                    [--threads <n>]
 ```

@@ -83,7 +83,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sage-engine-server"
+name = "sage-engine"
 version = "0.1.0"
 dependencies = [
  "bep-protocol",

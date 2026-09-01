@@ -103,7 +103,7 @@ jobs:
         run: |
           STAGE="stage/$ENGINE_ID"
           mkdir -p "$STAGE/models" "$STAGE/data"
-          cp target/release/sage-engine-server "$STAGE/"
+          cp target/release/sage-engine "$STAGE/"
           cp "${{ matrix.capi_built }}" "$STAGE/libbgsage_capi.dylib"
           cp bgsage/models/sl_s9_*.weights.best "$STAGE/models/"
           cp bgsage/data/bearoff_1sided.db "$STAGE/data/"
@@ -133,7 +133,7 @@ jobs:
       - name: Drive the daemon end to end
         run: |
           python3 tests/e2e/run_e2e.py \
-            "$STAGE/sage-engine-server" \
+            "$STAGE/sage-engine" \
             "$STAGE/libbgsage_capi.dylib" \
             "$STAGE/models" \
             "$STAGE/data/bearoff_1sided.db"
