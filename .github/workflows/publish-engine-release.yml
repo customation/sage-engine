@@ -66,7 +66,13 @@ jobs:
             exe: sage-engine.exe
             capi: bgsage_capi.dll
             capi_built: build/Release/bgsage_capi.dll
-          - os: ubuntu-latest
+          # Ubuntu 24.04 by name, never ubuntu-latest. The machine that links
+          # the daemon and libbgsage_capi.so decides which glibc and libstdc++
+          # they need, so a label that moves raises every user's minimum system
+          # without anyone deciding it (it happened to gnubg's library, which
+          # came to need glibc 2.43). Built here, the numeric gate below also
+          # runs on the oldest Linux the pack supports.
+          - os: ubuntu-24.04
             platform: linux-x86_64
             exe: sage-engine
             capi: libbgsage_capi.so
