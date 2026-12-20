@@ -37,6 +37,8 @@ on:
 
 env:
   ENGINE_ID: sage
+  # As in publish-engine-release.yml: the model the daemon loads by default.
+  MODEL_FILE: sl_s13_cubeful.dcfn
 
 jobs:
   verify:
@@ -102,11 +104,10 @@ jobs:
       - name: Assemble the release layout
         run: |
           STAGE="stage/$ENGINE_ID"
-          mkdir -p "$STAGE/models" "$STAGE/data"
+          mkdir -p "$STAGE/models"
           cp target/release/sage-engine "$STAGE/"
           cp "${{ matrix.capi_built }}" "$STAGE/libbgsage_capi.dylib"
-          cp bgsage/models/sl_s9_*.weights.best "$STAGE/models/"
-          cp bgsage/data/bearoff_1sided.db "$STAGE/data/"
+          cp "bgsage/models/$MODEL_FILE" "$STAGE/models/"
           echo "STAGE=$STAGE" >> "$GITHUB_ENV"
           echo "Staged:"; find "$STAGE" -type f | wc -l; du -sh "$STAGE"
 
@@ -118,13 +119,14 @@ jobs:
       # picture.
       - name: Smoke-test the C shim
         run: |
-          ./build/capi_smoke "$STAGE/models" "$STAGE/data/bearoff_1sided.db"
+          ./build/capi_smoke "$STAGE/models/$MODEL_FILE"
 
       # Then the daemon over stdio, driven the way a host drives it. This is the
-      # test worth having: it asserts NUMBERS — start position win=0.5276,
-      # eq=+0.0819, cf=+0.1045, and best 3-1 = 8/5 6/5 at +0.2148 — to four
-      # decimals. So it does not merely prove the NEON path compiles on Apple
-      # Silicon; it proves it agrees with what every other platform computes.
+      # test worth having: it asserts NUMBERS — for the Stage 13 model, start
+      # position win=0.5202, eq=+0.0813, cf=+0.1126, and best 3-1 = 8/5 6/5 at
+      # +0.2474 — to four decimals. So it does not merely prove the ARM path
+      # compiles on Apple Silicon; it proves it agrees with what every other
+      # platform computes.
       # A silent numerical divergence on one architecture is exactly the failure
       # that would otherwise reach a venue.
       #
@@ -135,8 +137,7 @@ jobs:
           python3 tests/e2e/run_e2e.py \
             "$STAGE/sage-engine" \
             "$STAGE/libbgsage_capi.dylib" \
-            "$STAGE/models" \
-            "$STAGE/data/bearoff_1sided.db"
+            "$STAGE/models/$MODEL_FILE"
 
       - name: Report
         run: |

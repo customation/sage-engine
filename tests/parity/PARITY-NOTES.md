@@ -1,3 +1,15 @@
+# Parity — current state (2026-12-20): Stage 13, 32/32 GREEN
+
+The daemon now runs bgsage's Stage 13 engine (DirectCubefulEngine) through
+C API 0.2.0, the same engine the `bgsage` 3.x wheel runs. The suite was
+widened to 3-ply, a 3T cube decision and 2T ranked plays, and passes 32/32
+against the worker over the bgsage 3.2.20261217 wheel (1e-6 ply, 1e-4
+rollout).
+
+Everything below is the record of the Stage 9 investigation. Its code
+references (cube_eval, cl2cf, the bearoff database, the PubEval prefilter)
+describe paths the daemon no longer takes.
+
 # Parity investigation — 2026-07-18 — CLOSED: 19/19 GREEN
 
 Final state: all 19 cases pass (1e-6 ply / 1e-4 rollout) after the fixes

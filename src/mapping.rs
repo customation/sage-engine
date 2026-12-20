@@ -21,10 +21,12 @@ use crate::engine::{EngineHandle, ProgressContext};
 use crate::ffi::{CapiError, CubeCtx, Move, Probs};
 use crate::notation;
 
-/// Max ranked alternatives read back from the engine. Far above any real
-/// legal-move count; if it ever fills we say so instead of truncating
-/// silently.
-const MOVE_BUFFER_LEN: usize = 512;
+/// Room for every ranked alternative the engine can return: the largest
+/// number of distinct legal plays a backgammon position has (gnubg's
+/// `MAX_MOVES`, eval.h). The engine library refuses a list that does not
+/// fit rather than cutting it, so a wrong bound here is an error the user
+/// sees, never a silently shorter list.
+const MOVE_BUFFER_LEN: usize = 3060;
 
 #[derive(Debug)]
 pub enum MappingError {
@@ -125,7 +127,8 @@ pub fn evaluate_cube(
         double_take_gain: take - no_double,
         double_drop_gain: drop - no_double,
         too_good_to_double: too_good,
-        // bgsage's Janowski x is internal to the engine; not reported.
+        // Stage 13 values cubeful equity directly: there is no
+        // cube-efficiency parameter to report.
         cube_efficiency: None,
         // The pre-roll cubeless distribution IS the no-double branch's;
         // there is no separate double-take distribution to report.
@@ -182,12 +185,6 @@ pub fn ranked_moves(
 
     let mut buffer = vec![Move::zeroed(); MOVE_BUFFER_LEN];
     let count = engine.checker_play(board, die1, die2, cube, &mut buffer, progress)?;
-    if count == MOVE_BUFFER_LEN {
-        eprintln!(
-            "checker_play filled the {MOVE_BUFFER_LEN}-entry buffer on position \
-             {position_id} dice {die1}{die2} — alternatives may be truncated"
-        );
-    }
     buffer.truncate(count);
 
     let (sorted_die1, sorted_die2) = if die1 <= die2 { (die1, die2) } else { (die2, die1) };
@@ -292,6 +289,7 @@ mod tests {
             equity_nd: nd,
             equity_dt: dt,
             equity_dp: dp,
+            optimal_equity: if double { dt.min(dp) } else { nd },
             should_double: double as i32,
             should_take: take as i32,
             is_beaver: 0,

@@ -32,6 +32,9 @@ env:
   # The id the catalogue and every installed copy know this engine by. Changing
   # it would orphan every install, so it is fixed here and nowhere else.
   ENGINE_ID: sage
+  # The model the daemon loads by default (engine::MODEL_FILENAME in
+  # src/engine.rs); it ships in models/ beside the executable.
+  MODEL_FILE: sl_s13_cubeful.dcfn
   # Must match the site's ObjectStorage config and DownloadsController's bucket.
   S3_ENDPOINT: https://s3.fr-par.scw.cloud
   S3_BUCKET: gammonbase-assets-prod
@@ -68,22 +71,18 @@ jobs:
             exe: sage-engine
             capi: libbgsage_capi.so
             capi_built: build/libbgsage_capi.so
-          # ARM64. Nothing in bgsage needed changing for this: neural_net.cpp
-          # already selects a NEON path from __aarch64__, and cpp/capi's CMake
-          # already withholds -mavx2/-mfma on arm64. This entry is what proves it
-          # — the same source, the same NEON code an Apple Silicon build will
-          # take, compiled and smoke-tested on hardware GitHub gives us for free.
-          # If it goes green, macos-aarch64 is a runner label away once the Apple
-          # account exists; if it does not, we learn that now rather than while
-          # waiting on Apple.
+          # ARM64. cpp/capi builds through upstream's own CPU CMake project,
+          # which withholds the x86 flags (-mavx2/-mfma/-mf16c) on arm64, and
+          # the engine's ARM code is the path upstream ships in its Apple
+          # Silicon wheels. Compiling is not the proof, though: the numeric
+          # gate further down is, on this row like on every other.
           - os: ubuntu-24.04-arm
             platform: linux-aarch64
             exe: sage-engine
             capi: libbgsage_capi.so
             capi_built: build/libbgsage_capi.so
-          # macOS. Proven by verify-macos-build.yml before these rows existed:
-          # both architectures compile and pass the full e2e, including the
-          # numeric parity the NEON sigmoid fix bought.
+          # macOS. verify-macos-build.yml runs the same build and the same
+          # numeric e2e without signing or publishing anything.
           #
           # Nothing needs bundling alongside. cpp/capi links Threads::Threads and
           # libc++ and nothing else, both of which are part of the system on
@@ -115,7 +114,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The engine core: the C API shim, the weights and the bearoff database.
+      # The engine core: the C API shim and the Stage 13 model.
       # Public repository, so no token.
       #
       # The `gbase` branch, NOT the default one: `cpp/capi` — the standalone
@@ -172,12 +171,11 @@ jobs:
       - name: Assemble the release
         run: |
           STAGE="stage/$ENGINE_ID"
-          mkdir -p "$STAGE/models" "$STAGE/data"
+          mkdir -p "$STAGE/models"
           cp "target/release/${{ matrix.exe }}" "$STAGE/"
           cp "${{ matrix.capi_built }}" "$STAGE/${{ matrix.capi }}"
-          # The stage9 model set the daemon serves; nothing else from models/.
-          cp bgsage/models/sl_s9_*.weights.best "$STAGE/models/"
-          cp bgsage/data/bearoff_1sided.db "$STAGE/data/"
+          # The one model the daemon serves; nothing else from models/.
+          cp "bgsage/models/$MODEL_FILE" "$STAGE/models/"
           echo "Staged:"; find "$STAGE" -type f | wc -l; du -sh "$STAGE"
 
       # macOS only. Signing happens BEFORE the e2e below, so what gets exercised
@@ -266,8 +264,9 @@ jobs:
       # is what users get: it proves the layout, the library beside the binary
       # and the weights all work together, not merely that a compiler succeeded.
       #
-      # The e2e asserts numbers -- start position win=0.5276, eq=+0.0819,
-      # cf=+0.1045, best 3-1 = 8/5 6/5 at +0.2148, to four decimals -- so a
+      # The e2e asserts numbers -- for the Stage 13 model, start position
+      # win=0.5202, eq=+0.0813, cf=+0.1126, best 3-1 = 8/5 6/5 at +0.2474, to
+      # four decimals, as the bgsage Python package computes them -- so a
       # platform computing something subtly different fails here rather than in
       # somebody's match analysis.
       #
@@ -287,8 +286,7 @@ jobs:
           "$PY" tests/e2e/run_e2e.py \
             "$STAGE/${{ matrix.exe }}" \
             "$STAGE/${{ matrix.capi }}" \
-            "$STAGE/models" \
-            "$STAGE/data/bearoff_1sided.db"
+            "$STAGE/models/$MODEL_FILE"
 
       - name: Package and digest
         run: |
@@ -322,7 +320,7 @@ jobs:
           {
             "id": "$ENGINE_ID",
             "name": "Open Sage",
-            "description": "GammonBase's house engine. Nineteen neural networks with a backgame-aware pair strategy, plus a one-sided bearoff database.",
+            "description": "GammonBase's house engine. Open Sage's Stage 13 network, which values the doubling cube directly instead of converting a cubeless estimate.",
             "licence": "AGPL-3.0-or-later",
             "sourceUrl": "https://github.com/customation/bgsage"
           }

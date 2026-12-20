@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Customation AS
-"""Parity: sage-engine-server vs the cloud worker's mapping (BgSageEngine).
+"""Parity: sage-engine vs the cloud worker's mapping (BgSageEngine).
 
 Both are AGPL implementations of the same evaluation contract over the
 same C++ core — the cloud worker via the pybind bgbot_cpp module, the
@@ -10,8 +10,7 @@ fleet-analyzed row are interchangeable downstream.
 
 Python (analyzer + worker) is the CI referee only; it never ships.
 
-Env: PARITY_SERVER_BIN, PARITY_CAPI_LIB, PARITY_WEIGHTS_DIR,
-PARITY_BEAROFF_DB.
+Env: PARITY_SERVER_BIN, PARITY_CAPI_LIB, PARITY_MODEL.
 """
 
 import dataclasses
@@ -58,12 +57,14 @@ BEAROFF_BOARD = (
 )
 
 # Cloud engine id 30 = bgsage ply family lane; Plies on the command
-# selects the level. 32 = the fixed 2T roller.
+# selects the level. 32 and 33 = the fixed 2T and 3T rollers.
 ENGINE_PLY = 30
 ENGINE_2T = 32
+ENGINE_3T = 33
 CATALOG_JSON = json.dumps({
     str(ENGINE_PLY): {"kind": "ply", "plies": 3, "timeoutSeconds": 600},
     str(ENGINE_2T): {"kind": "fixed", "level": "truncated2", "timeoutSeconds": 600},
+    str(ENGINE_3T): {"kind": "fixed", "level": "truncated3", "timeoutSeconds": 600},
 })
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "e2e"))
@@ -115,8 +116,7 @@ def daemon():
         [
             os.environ["PARITY_SERVER_BIN"],
             "--capi-lib", os.environ["PARITY_CAPI_LIB"],
-            "--weights-dir", os.environ["PARITY_WEIGHTS_DIR"],
-            "--bearoff-db", os.environ["PARITY_BEAROFF_DB"],
+            "--model", os.environ["PARITY_MODEL"],
             "--threads", "1",
         ],
         stdin=subprocess.PIPE,
@@ -145,7 +145,7 @@ POSITIONS = [
 
 
 @pytest.mark.parametrize("name,position_id", POSITIONS)
-@pytest.mark.parametrize("plies", [1, 2])
+@pytest.mark.parametrize("plies", [1, 2, 3])
 def test_position_parity(referee, daemon, name, position_id, plies):
     event = referee.evaluate_position(command(
         contracts.EvaluatePosition, TEMPLATE, GnubgPositionId=position_id, Plies=plies))
@@ -163,11 +163,12 @@ def test_position_parity(referee, daemon, name, position_id, plies):
 
 
 @pytest.mark.parametrize("name,position_id", POSITIONS)
-def test_cube_parity(referee, daemon, name, position_id):
+@pytest.mark.parametrize("plies", [1, 2, 3])
+def test_cube_parity(referee, daemon, name, position_id, plies):
     event = referee.evaluate_cube(command(
-        contracts.EvaluateCube, TEMPLATE, GnubgPositionId=position_id, Plies=2))
+        contracts.EvaluateCube, TEMPLATE, GnubgPositionId=position_id, Plies=plies))
     result = daemon.request("evaluateCube", {
-        "positionId": position_id, "matchId": MONEY_MATCH_ID, "level": level_for(2)})["result"]
+        "positionId": position_id, "matchId": MONEY_MATCH_ID, "level": level_for(plies)})["result"]
     # Equities compare FIRST so an action mismatch still shows which
     # numbers moved it.
     near(result["NoDoubleEquity"], event.no_double_equity, TOL_NPLY, "NoDoubleEquity")
@@ -191,7 +192,11 @@ MOVES_CASES = [
     (name, position_id, dice, 1)
     for name, position_id in POSITIONS
     for dice in [(3, 1), (6, 6)]
-] + [("start", START_POSITION_ID, (3, 1), 2)]
+] + [
+    ("start", START_POSITION_ID, (3, 1), 2),
+    ("holding", encode_position_id(HOLDING_BOARD), (5, 2), 2),
+    ("holding", encode_position_id(HOLDING_BOARD), (5, 2), 3),
+]
 
 
 @pytest.mark.parametrize("name,position_id,dice,plies", MOVES_CASES)
@@ -257,3 +262,33 @@ def test_2t_cube_parity(referee, daemon):
     near(result["NoDoubleEquity"], event.no_double_equity, TOL_ROLLOUT)
     near(result["TakeEquity"], event.take_equity, TOL_ROLLOUT)
     near(result["OurWinProb"], event.our_win_prob, TOL_ROLLOUT)
+
+
+def test_3t_cube_parity(referee, daemon):
+    """The fixed 3T roller, single-threaded on both sides, on a middlegame."""
+    position_id = encode_position_id(HOLDING_BOARD)
+    event = referee.evaluate_cube(command(
+        contracts.EvaluateCube, TEMPLATE, GnubgPositionId=position_id,
+        EngineId=ENGINE_3T, Plies=0))
+    result = daemon.request("evaluateCube", {
+        "positionId": position_id, "matchId": MONEY_MATCH_ID, "level": "3T"},
+        timeout=1800)["result"]
+    assert result["RecommendedAction"] == event.recommended_action
+    near(result["NoDoubleEquity"], event.no_double_equity, TOL_ROLLOUT)
+    near(result["TakeEquity"], event.take_equity, TOL_ROLLOUT)
+    near(result["OurWinProb"], event.our_win_prob, TOL_ROLLOUT)
+
+
+def test_2t_moves_parity(referee, daemon):
+    """Ranked plays from the 2T roller: same order, same numbers."""
+    event = referee.evaluate_moves(command(
+        contracts.EvaluateMoves, TEMPLATE, EngineId=ENGINE_2T, Plies=0, Dice1=3, Dice2=1))
+    result = daemon.request("evaluateMoves", {
+        "positionId": START_POSITION_ID, "matchId": MONEY_MATCH_ID, "level": "2T",
+        "die1": 3, "die2": 1}, timeout=1800)["result"]
+    assert len(result["Alternatives"]) == len(event.alternatives)
+    for got, want in zip(result["Alternatives"], event.alternatives):
+        assert got["MoveNotation"] == want.move_notation
+        assert got["Plies"] == want.plies
+        near(got["Equity"], want.equity, TOL_ROLLOUT, f"alt{want.rank}.Equity")
+        near(got["WinProb"], want.win_prob, TOL_ROLLOUT, f"alt{want.rank}.WinProb")

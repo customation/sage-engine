@@ -3,11 +3,12 @@
 """End-to-end test: drive sage-engine-server over stdio like a host would.
 
 Python is the CI referee only — it never ships. Asserts the same numbers
-the C-shim smoke test proved against the Python analyzer:
-  start position 1ply pre-roll: win=0.5276 eq=+0.0819 cf=+0.1045
-  start position 3-1 best move: 8/5 6/5, equity +0.2148
+the C-shim smoke test proved against the Python analyzer (bgsage
+3.2.20261217, Stage 13 model, BgBotAnalyzer at 1-ply):
+  start position 1ply pre-roll: win=0.5202 eq=+0.0813 cf=+0.1126
+  start position 3-1 best move: 8/5 6/5, equity +0.2474
 
-Usage: run_e2e.py <server-binary> <capi-lib> <weights-dir> <bearoff-db>
+Usage: run_e2e.py <server-binary> <capi-lib> <model-file>
 """
 
 import json
@@ -19,8 +20,8 @@ STARTING_POSITION_ID = "4HPwATDgc/ABMA"
 MONEY_MATCH_ID = "cAgAAAAAAAAA"
 TOLERANCE = 5e-5  # asserted values are printed to 4 decimals
 
-EXPECTED_START = {"WinProb": 0.5276, "Equity": 0.0819, "CubefulEquity": 0.1045}
-EXPECTED_BEST_31 = {"MoveNotation": "8/5 6/5", "Equity": 0.2148}
+EXPECTED_START = {"WinProb": 0.5202, "Equity": 0.0813, "CubefulEquity": 0.1126}
+EXPECTED_BEST_31 = {"MoveNotation": "8/5 6/5", "Equity": 0.2474}
 
 
 class Client:
@@ -89,13 +90,12 @@ def result_of(response):
 
 
 def main():
-    server, capi_lib, weights_dir, bearoff_db = sys.argv[1:5]
+    server, capi_lib, model_file = sys.argv[1:4]
     process = subprocess.Popen(
         [
             server,
             "--capi-lib", capi_lib,
-            "--weights-dir", weights_dir,
-            "--bearoff-db", bearoff_db,
+            "--model", model_file,
             "--threads", "2",
         ],
         stdin=subprocess.PIPE,
@@ -243,6 +243,10 @@ def main():
             "evaluatePosition", base_params("2ply", levelOptions={"trials": 8})
         )
         expect(response["error"]["code"] == -32602, f"options on fixed level: {response}")
+        response = client.request(
+            "evaluateCube", base_params("rollout", levelOptions={"varianceReduction": False})
+        )
+        expect(response["error"]["code"] == -32602, f"variance reduction off: {response}")
         response = client.request("noSuchMethod")
         expect(response["error"]["code"] == -32601, f"unknown method: {response}")
 

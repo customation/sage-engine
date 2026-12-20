@@ -22,56 +22,45 @@ pub const BGSAGE_E_CANCELLED: c_int = 4;
 pub const KIND_PLY: c_int = 1;
 pub const KIND_ROLLOUT: c_int = 2;
 
+/// `BGSAGE_ROLLOUT_*`: the engine's own rollout level codes.
+pub const ROLLOUT_FULL: c_int = 0;
+pub const ROLLOUT_2T: c_int = 2;
+pub const ROLLOUT_3T: c_int = 3;
+
+/// The C API series this file mirrors. The library is loaded at runtime,
+/// so a library from another series would be read through the wrong struct
+/// layouts; the daemon refuses it at startup instead.
+pub const CAPI_SERIES: &str = "0.2.";
+
 pub const OWNER_CENTERED: c_int = 0;
 pub const OWNER_MOVER: c_int = 1;
 pub const OWNER_OPPONENT: c_int = 2;
 
 pub const ERR_BUFFER_LEN: usize = 512;
 
-/// Mirrors `bgsage_trial_eval`. All zeros = unset/inherit.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TrialEval {
-    pub ply: c_int,
-    pub rollout_trials: c_int,
-    pub rollout_depth: c_int,
-    pub rollout_ply: c_int,
-}
-
-/// Mirrors `bgsage_rollout_config`. Initialize via
-/// [`Capi::rollout_config_defaults`], never by hand.
+/// Mirrors `bgsage_rollout_config`. Obtain one from
+/// [`Capi::rollout_config_defaults`] or [`Capi::rollout_level_params`],
+/// never by hand.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct RolloutConfig {
+    pub level: c_int,
     pub n_trials: c_int,
     pub truncation_depth: c_int,
     pub decision_ply: c_int,
     pub truncation_ply: c_int,
     pub late_ply: c_int,
     pub late_threshold: c_int,
-    pub ultra_late_threshold: c_int,
-    pub enable_vr: c_int,
-    pub cubeful_trial_moves: c_int,
-    pub cubeful_late_threshold: c_int,
+    pub cube_ply: c_int,
+    pub cube_late_ply: c_int,
     pub seed: c_uint,
-    pub target_se: f64,
-    pub max_batches: c_int,
-    pub prefilter_threshold: f64,
-    pub checker: TrialEval,
-    pub checker_late: TrialEval,
-    pub cube: TrialEval,
-    pub cube_late: TrialEval,
 }
 
-/// Mirrors `bgsage_engine_config`. The pointed-to strings/arrays must
-/// outlive the `bgsage_engine_create` call (see `engine::WeightSet`).
+/// Mirrors `bgsage_engine_config`. The pointed-to string must outlive the
+/// `bgsage_engine_create` call (see `engine::ModelFile`).
 #[repr(C)]
 pub struct EngineConfig {
-    pub strategy_type: *const c_char,
-    pub weight_paths: *const *const c_char,
-    pub hidden_sizes: *const c_int,
-    pub n_weights: c_int,
-    pub bearoff_db_path: *const c_char,
+    pub model_path: *const c_char,
     pub kind: c_int,
     pub n_plies: c_int,
     pub rollout: RolloutConfig,
@@ -119,6 +108,7 @@ pub struct CubeResult {
     pub equity_nd: f64,
     pub equity_dt: f64,
     pub equity_dp: f64,
+    pub optimal_equity: f64,
     pub should_double: c_int,
     pub should_take: c_int,
     pub is_beaver: c_int,
@@ -147,6 +137,7 @@ pub type ProgressFn = unsafe extern "C" fn(user: *mut c_void, done: c_int, total
 pub enum EngineOpaque {}
 
 type FnRolloutConfigInit = unsafe extern "C" fn(*mut RolloutConfig);
+type FnRolloutLevelParams = unsafe extern "C" fn(c_int, *mut RolloutConfig) -> c_int;
 type FnEngineCreate =
     unsafe extern "C" fn(*const EngineConfig, *mut c_char, usize) -> *mut EngineOpaque;
 type FnEngineDestroy = unsafe extern "C" fn(*mut EngineOpaque);
@@ -251,6 +242,20 @@ impl Capi {
         unsafe {
             f(config.as_mut_ptr());
             config.assume_init()
+        }
+    }
+
+    /// What a rollout level resolves to inside the engine, every field
+    /// concrete. The single source for describing a level: the numbers are
+    /// the engine's, not a copy kept here.
+    pub fn rollout_level_params(&self, level: c_int) -> Result<RolloutConfig, CapiError> {
+        let f: Symbol<FnRolloutLevelParams> = self.sym(b"bgsage_rollout_level_params");
+        let mut config = self.rollout_config_defaults();
+        let code = unsafe { f(level, &mut config) };
+        if code == BGSAGE_OK {
+            Ok(config)
+        } else {
+            Err(CapiError { code, message: format!("engine library knows no rollout level {level}") })
         }
     }
 

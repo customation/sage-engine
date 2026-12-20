@@ -13,15 +13,23 @@ and need not be AGPL.
 
 ## What it serves
 
-Seven evaluation levels over the stage9 model (19 neural networks,
-backgame-aware pair strategy) plus the one-sided bearoff database:
+Seven evaluation levels over Open Sage's production model, Stage 13: one
+network that values cubeful equity directly (no cubeless-to-cubeful
+conversion, no bearoff database). It is the engine the `bgsage` Python
+package runs, at the version of the fork's `gbase` branch (bgsage
+3.2.20261217 at the time of writing).
 
 | Level | Kind | Notes |
 |---|---|---|
 | `1ply`–`4ply` | ply | XG ply convention: 1-ply = raw NN |
 | `2T` | roller | 360 trials, truncation 7, 2-ply decisions |
 | `3T` | roller_plus | 360 trials, truncation 7, 3-ply decisions |
-| `rollout` | rollout | 1296 trials, full-length, VR; configurable per request (`levelOptions`: `trials`, `truncation`, `varianceReduction`, `seed`) |
+| `rollout` | rollout | 1296 trials, full-length; configurable per request (`levelOptions`: `trials`, `truncation`, `seed`) |
+
+`2T` and `3T` are the engine's own fixed recipes; `describe` reports their
+parameters as the engine library states them. Every rollout is
+variance-reduced — the engine has no switch for it, so
+`"varianceReduction": false` is refused rather than ignored.
 
 Four methods per level: `evaluatePosition`, `evaluateCube`,
 `evaluateMoves`, `analyzeMove`. Positions arrive as GnuBG Position IDs,
@@ -43,19 +51,18 @@ path overridable:
 ```
 sage-engine[.exe]
 libbgsage_capi.so | bgsage_capi.dll | libbgsage_capi.dylib
-models/sl_s9_*.weights.best        (15 files)
-data/bearoff_1sided.db
+models/sl_s13_cubeful.dcfn
 ```
 
 ```
-sage-engine [--capi-lib <path>] [--weights-dir <dir>]
-                   [--bearoff-db <path> | --no-bearoff-db]
-                   [--threads <n>]
+sage-engine [--capi-lib <path>] [--model <path>] [--threads <n>]
 ```
 
 `BGSAGE_CAPI_LIB` overrides the library path when the flag is absent.
 Missing files fail fast at startup with a clear message — before the
-first request, never during one.
+first request, never during one. So does an engine library from another
+C API series: the daemon mirrors the library's structures and refuses one
+it would misread.
 
 ## Testing
 
@@ -65,5 +72,8 @@ first request, never during one.
   stdio: describe, all four methods, rollout with options + progress,
   error codes, shutdown. `tests/e2e/container_e2e.sh` runs the whole
   chain (engine `.so` build → daemon build → E2E) in a Linux container.
-- Cross-engine parity against the Python `BgBotAnalyzer` is the separate
-  parity harness (Python is a CI referee only; it never ships).
+- `tests/parity/test_parity.py` — the daemon against the cloud worker's
+  mapping over the published `bgsage` wheel, field by field: 1–3 ply to
+  1e-6, the 2T and 3T rollers to 1e-4, money and match play.
+  `tests/parity/parity_container.sh` runs it in a Linux container.
+  Python is a CI referee only; it never ships.

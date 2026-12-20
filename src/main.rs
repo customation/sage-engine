@@ -5,8 +5,7 @@
 //! libbgsage_capi.
 //!
 //! Release layout next to the executable:
-//!   models/  the stage9 weight files
-//!   data/bearoff_1sided.db
+//!   models/sl_s13_cubeful.dcfn   the Stage 13 model
 //!   the engine library (bgsage_capi.dll / libbgsage_capi.so / .dylib)
 //! Every path can be overridden; nothing is searched for implicitly
 //! beyond this documented layout.
@@ -27,8 +26,8 @@ use bep_protocol::gnubg_ids::{decode_match_id, decode_position_id};
 use bep_protocol::jsonrpc::{self, codes, FrameSink, Incoming};
 use serde_json::Value;
 
-use engine::{cube_ctx, EngineGetError, EnginePool, LevelError, ProgressContext, WeightSet};
-use ffi::Capi;
+use engine::{cube_ctx, EngineGetError, EnginePool, LevelError, ModelFile, ProgressContext};
+use ffi::{Capi, CAPI_SERIES};
 use mapping::MappingError;
 
 const ENV_CAPI_LIB: &str = "BGSAGE_CAPI_LIB";
@@ -38,14 +37,11 @@ const ENV_CAPI_LIB: &str = "BGSAGE_CAPI_LIB";
 const ENV_LOG_REQUESTS: &str = "BEP_LOG_REQUESTS";
 
 const FLAG_CAPI_LIB: &str = "--capi-lib";
-const FLAG_WEIGHTS_DIR: &str = "--weights-dir";
-const FLAG_BEAROFF_DB: &str = "--bearoff-db";
-const FLAG_NO_BEAROFF_DB: &str = "--no-bearoff-db";
+const FLAG_MODEL: &str = "--model";
 const FLAG_THREADS: &str = "--threads";
 const FLAG_HELP: &str = "--help";
 
-const DEFAULT_WEIGHTS_SUBDIR: &str = "models";
-const DEFAULT_DATA_SUBDIR: &str = "data";
+const DEFAULT_MODEL_SUBDIR: &str = "models";
 
 #[cfg(target_os = "windows")]
 const CAPI_LIB_FILENAME: &str = "bgsage_capi.dll";
@@ -60,29 +56,24 @@ const EXIT_CONFIG_ERROR: i32 = 2;
 
 struct Args {
     capi_lib: Option<PathBuf>,
-    weights_dir: Option<PathBuf>,
-    bearoff_db: Option<PathBuf>,
-    no_bearoff_db: bool,
+    model: Option<PathBuf>,
     threads: i32,
 }
 
 fn usage() -> String {
     format!(
-        "usage: sage-engine [{FLAG_CAPI_LIB} <path>] [{FLAG_WEIGHTS_DIR} <dir>] \
-         [{FLAG_BEAROFF_DB} <path> | {FLAG_NO_BEAROFF_DB}] [{FLAG_THREADS} <n>]\n\
+        "usage: sage-engine [{FLAG_CAPI_LIB} <path>] [{FLAG_MODEL} <path>] \
+         [{FLAG_THREADS} <n>]\n\
          Defaults: engine library {CAPI_LIB_FILENAME} next to the executable (or \
-         ${ENV_CAPI_LIB}), weights in <exe dir>/{DEFAULT_WEIGHTS_SUBDIR}, bearoff DB \
-         <exe dir>/{DEFAULT_DATA_SUBDIR}/{}",
-        engine::BEAROFF_DB_FILENAME
+         ${ENV_CAPI_LIB}), model <exe dir>/{DEFAULT_MODEL_SUBDIR}/{}",
+        engine::MODEL_FILENAME
     )
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         capi_lib: None,
-        weights_dir: None,
-        bearoff_db: None,
-        no_bearoff_db: false,
+        model: None,
         threads: 0,
     };
     let mut iter = std::env::args().skip(1);
@@ -92,11 +83,7 @@ fn parse_args() -> Result<Args, String> {
         };
         match flag.as_str() {
             FLAG_CAPI_LIB => args.capi_lib = Some(PathBuf::from(value_for(FLAG_CAPI_LIB)?)),
-            FLAG_WEIGHTS_DIR => {
-                args.weights_dir = Some(PathBuf::from(value_for(FLAG_WEIGHTS_DIR)?))
-            }
-            FLAG_BEAROFF_DB => args.bearoff_db = Some(PathBuf::from(value_for(FLAG_BEAROFF_DB)?)),
-            FLAG_NO_BEAROFF_DB => args.no_bearoff_db = true,
+            FLAG_MODEL => args.model = Some(PathBuf::from(value_for(FLAG_MODEL)?)),
             FLAG_THREADS => {
                 args.threads = value_for(FLAG_THREADS)?
                     .parse()
@@ -105,9 +92,6 @@ fn parse_args() -> Result<Args, String> {
             FLAG_HELP => return Err(usage()),
             other => return Err(format!("unknown argument {other:?}\n{}", usage())),
         }
-    }
-    if args.no_bearoff_db && args.bearoff_db.is_some() {
-        return Err(format!("{FLAG_BEAROFF_DB} and {FLAG_NO_BEAROFF_DB} are mutually exclusive"));
     }
     Ok(args)
 }
@@ -138,25 +122,28 @@ fn build_pool(args: &Args) -> Result<EnginePool, String> {
     let capi = Capi::load(&lib_path)
         .map_err(|e| format!("cannot load engine library {}: {e}", lib_path.display()))?;
 
-    let weights_dir =
-        args.weights_dir.clone().unwrap_or_else(|| exe_dir.join(DEFAULT_WEIGHTS_SUBDIR));
-    let bearoff_db = if args.no_bearoff_db {
-        None
-    } else {
-        Some(args.bearoff_db.clone().unwrap_or_else(|| {
-            exe_dir.join(DEFAULT_DATA_SUBDIR).join(engine::BEAROFF_DB_FILENAME)
-        }))
-    };
-    let weights = WeightSet::stage9(&weights_dir, bearoff_db.as_deref())?;
+    let capi_version = capi.version();
+    if !capi_version.starts_with(CAPI_SERIES) {
+        return Err(format!(
+            "engine library {} is C API {capi_version}; this daemon is built for {CAPI_SERIES}x \
+             and would misread its structures",
+            lib_path.display()
+        ));
+    }
+
+    let model_path = args.model.clone().unwrap_or_else(|| {
+        exe_dir.join(DEFAULT_MODEL_SUBDIR).join(engine::MODEL_FILENAME)
+    });
+    let model = ModelFile::open(&model_path)?;
 
     eprintln!(
-        "sage-engine {}: capi {} from {}, weights {}",
+        "sage-engine {}: capi {capi_version} from {}, model {}",
         env!("CARGO_PKG_VERSION"),
-        capi.version(),
         lib_path.display(),
-        weights_dir.display()
+        model_path.display()
     );
-    Ok(EnginePool::new(Arc::new(capi), weights, args.threads))
+    EnginePool::new(Arc::new(capi), model, args.threads)
+        .map_err(|e| format!("engine library {} is unusable: {e}", lib_path.display()))
 }
 
 /// One evaluation in flight: the cancel flag is set immediately on a

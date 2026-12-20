@@ -2,14 +2,14 @@
 // Copyright (C) 2026 Customation AS
 //! Engine handles and the level catalog.
 //!
-//! One `bgsage_engine` handle = one evaluation level (a strategy stack).
-//! Handles are created lazily (weights load from disk) and cached for the
+//! One `bgsage_engine` handle = one evaluation level of the Stage 13
+//! engine. Handles are created lazily (the model loads from disk) and cached for the
 //! process lifetime; calls on a handle are serialized by its call lock,
 //! which is the capi's thread-safety contract.
 
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void, CString};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use bep_protocol::contract::{kinds, Conventions, Describe, EngineIdentity, Level, RolloutParams};
@@ -18,7 +18,8 @@ use serde::Deserialize;
 
 use crate::ffi::{
     Capi, CapiError, CubeCtx, CubeResult, EngineConfig, EngineOpaque, Eval, Move, RolloutConfig,
-    KIND_PLY, KIND_ROLLOUT, OWNER_CENTERED, OWNER_MOVER, OWNER_OPPONENT,
+    KIND_PLY, KIND_ROLLOUT, OWNER_CENTERED, OWNER_MOVER, OWNER_OPPONENT, ROLLOUT_2T, ROLLOUT_3T,
+    ROLLOUT_FULL,
 };
 
 pub const PROTOCOL_VERSION: &str = "0.1";
@@ -68,77 +69,9 @@ pub mod levels {
 // call site in the desktop app goes through that, including the bot's own
 // double and take decisions.
 
-pub const STRATEGY_BACKGAME_PAIR: &str = "backgame_pair";
-pub const BEAROFF_DB_FILENAME: &str = "bearoff_1sided.db";
-
-/// stage9 slot order with the canonical map already applied (19 slots, 15
-/// distinct files; slots 11, 12, 15, 16 alias prim_anch). Mirrors
-/// bgsage `python/bgsage/weights.py` MODELS["stage9"].
-pub const STAGE9_PLAN_FILES: [&str; 19] = [
-    "sl_s9_purerace.weights.best",
-    "sl_s9_race_race.weights.best",
-    "sl_s9_race_att.weights.best",
-    "sl_s9_race_prim.weights.best",
-    "sl_s9_race_anch.weights.best",
-    "sl_s9_att_race.weights.best",
-    "sl_s9_att_att.weights.best",
-    "sl_s9_att_prim.weights.best",
-    "sl_s9_att_anch.weights.best",
-    "sl_s9_prim_race.weights.best",
-    "sl_s9_prim_att.weights.best",
-    "sl_s9_prim_anch.weights.best",
-    "sl_s9_prim_anch.weights.best",
-    "sl_s9_anch_race.weights.best",
-    "sl_s9_anch_att.weights.best",
-    "sl_s9_prim_anch.weights.best",
-    "sl_s9_prim_anch.weights.best",
-    "sl_s9_player_bg.weights.best",
-    "sl_s9_opponent_bg.weights.best",
-];
-const STAGE9_HIDDEN_PURERACE: c_int = 100;
-const STAGE9_HIDDEN_CONTACT: c_int = 400;
-
-/// The named rollout presets, matching the analyzer's level definitions
-/// (documented on `bgsage_rollout_config` in capi.h).
-struct RolloutPreset {
-    n_trials: c_int,
-    truncation_depth: c_int,
-    decision_ply: c_int,
-    truncation_ply: c_int,
-    late_ply: c_int,
-    late_threshold: c_int,
-    cube_ply: c_int,
-    cube_late_ply: c_int,
-}
-
-/// Disables the mid-trial drop to 1-ply so configured strategies run the
-/// whole game (required for accurate 2T/3T/full rollouts).
-const ULTRA_LATE_DISABLED: c_int = 9999;
-const PRESET_UNSET: c_int = 0;
-const PRESET_INHERIT: c_int = -1;
-
-const PRESET_2T: RolloutPreset = RolloutPreset {
-    n_trials: 360,
-    truncation_depth: 7,
-    decision_ply: 2,
-    truncation_ply: 2,
-    late_ply: 1,
-    late_threshold: 1,
-    cube_ply: 2,
-    cube_late_ply: 2,
-};
-const PRESET_3T: RolloutPreset = RolloutPreset {
-    n_trials: 360,
-    truncation_depth: 7,
-    decision_ply: 3,
-    truncation_ply: PRESET_INHERIT,
-    late_ply: 2,
-    late_threshold: 2,
-    cube_ply: PRESET_UNSET,
-    cube_late_ply: PRESET_UNSET,
-};
-pub const ROLLOUT_DEFAULT_TRIALS: u32 = 1296;
-pub const ROLLOUT_DEFAULT_TRUNCATION: u32 = 0;
+/// The production model: bgsage's Stage 13 direct cubeful network. One
+/// file; Stage 13 needs no bearoff database.
+pub const MODEL_FILENAME: &str = "sl_s13_cubeful.dcfn";
 
 /// levelOptions accepted by the configurable "rollout" level. Unknown
 /// keys are rejected — a misspelled option must not silently become a
@@ -150,6 +83,9 @@ pub struct RolloutOptions {
     pub trials: Option<u32>,
     #[serde(default)]
     pub truncation: Option<u32>,
+    /// Stage 13 rollouts are variance-reduced by construction; there is no
+    /// switch. `true` is accepted because it is what the engine does,
+    /// `false` is refused rather than ignored.
     #[serde(default)]
     pub variance_reduction: Option<bool>,
     #[serde(default)]
@@ -158,10 +94,21 @@ pub struct RolloutOptions {
 
 impl RolloutOptions {
     fn cache_key(&self) -> String {
-        format!(
-            "trials={:?};truncation={:?};vr={:?};seed={:?}",
-            self.trials, self.truncation, self.variance_reduction, self.seed
-        )
+        format!("trials={:?};truncation={:?};seed={:?}", self.trials, self.truncation, self.seed)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.variance_reduction == Some(false) {
+            return Err(
+                "varianceReduction cannot be turned off: this engine's rollouts are always \
+                 variance-reduced"
+                    .to_string(),
+            );
+        }
+        if self.trials == Some(0) {
+            return Err("trials must be at least 1".to_string());
+        }
+        Ok(())
     }
 }
 
@@ -195,50 +142,17 @@ fn plies_stamp(level_id: &str) -> i32 {
     }
 }
 
-/// Weight + bearoff file set, validated at startup, alive for the process.
-pub struct WeightSet {
-    strategy_type: CString,
-    paths: Vec<CString>,
-    hidden_sizes: Vec<c_int>,
-    bearoff: Option<CString>,
+/// The model file, checked at startup and alive for the process.
+pub struct ModelFile {
+    path: CString,
 }
 
-impl WeightSet {
-    pub fn stage9(weights_dir: &Path, bearoff_db: Option<&Path>) -> Result<WeightSet, String> {
-        let mut paths = Vec::with_capacity(STAGE9_PLAN_FILES.len());
-        let mut hidden_sizes = Vec::with_capacity(STAGE9_PLAN_FILES.len());
-        let mut missing: Vec<PathBuf> = Vec::new();
-        for (slot, file) in STAGE9_PLAN_FILES.iter().enumerate() {
-            let path = weights_dir.join(file);
-            if !path.is_file() && !missing.contains(&path) {
-                missing.push(path.clone());
-            }
-            paths.push(path_cstring(&path)?);
-            hidden_sizes.push(if slot == 0 { STAGE9_HIDDEN_PURERACE } else { STAGE9_HIDDEN_CONTACT });
+impl ModelFile {
+    pub fn open(path: &Path) -> Result<ModelFile, String> {
+        if !path.is_file() {
+            return Err(format!("model file not found: {}", path.display()));
         }
-        if !missing.is_empty() {
-            return Err(format!(
-                "missing weight files in {}: {}",
-                weights_dir.display(),
-                missing.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
-            ));
-        }
-        let bearoff = match bearoff_db {
-            Some(path) => {
-                if !path.is_file() {
-                    return Err(format!("bearoff database not found: {}", path.display()));
-                }
-                Some(path_cstring(path)?)
-            }
-            None => None,
-        };
-        Ok(WeightSet {
-            strategy_type: CString::new(STRATEGY_BACKGAME_PAIR)
-                .expect("constant contains no NUL"),
-            paths,
-            hidden_sizes,
-            bearoff,
-        })
+        Ok(ModelFile { path: path_cstring(path)? })
     }
 }
 
@@ -359,14 +273,30 @@ impl Drop for EngineHandle {
 /// configurable rollout level, by its options).
 pub struct EnginePool {
     capi: Arc<Capi>,
-    weights: WeightSet,
+    model: ModelFile,
     threads: c_int,
+    /// What each rollout level resolves to, asked of the engine library
+    /// once at startup: describe and the request log both report these.
+    roller_2t: RolloutConfig,
+    roller_3t: RolloutConfig,
+    full_rollout: RolloutConfig,
     handles: Mutex<HashMap<String, Arc<EngineHandle>>>,
 }
 
 impl EnginePool {
-    pub fn new(capi: Arc<Capi>, weights: WeightSet, threads: c_int) -> EnginePool {
-        EnginePool { capi, weights, threads, handles: Mutex::new(HashMap::new()) }
+    pub fn new(capi: Arc<Capi>, model: ModelFile, threads: c_int) -> Result<EnginePool, CapiError> {
+        let roller_2t = capi.rollout_level_params(ROLLOUT_2T)?;
+        let roller_3t = capi.rollout_level_params(ROLLOUT_3T)?;
+        let full_rollout = capi.rollout_level_params(ROLLOUT_FULL)?;
+        Ok(EnginePool {
+            capi,
+            model,
+            threads,
+            roller_2t,
+            roller_3t,
+            full_rollout,
+            handles: Mutex::new(HashMap::new()),
+        })
     }
 
     pub fn describe(&self, build: &str) -> Describe {
@@ -388,22 +318,14 @@ impl EnginePool {
                 ply_level(levels::PLY_2, 2),
                 ply_level(levels::PLY_3, 3),
                 ply_level(levels::PLY_4, 4),
-                roller_level(levels::ROLLER_2T, kinds::ROLLER, "Sage 2T", &PRESET_2T),
-                roller_level(levels::ROLLER_3T, kinds::ROLLER_PLUS, "Sage 3T", &PRESET_3T),
+                roller_level(levels::ROLLER_2T, kinds::ROLLER, "Sage 2T", &self.roller_2t),
+                roller_level(levels::ROLLER_3T, kinds::ROLLER_PLUS, "Sage 3T", &self.roller_3t),
                 Level {
                     id: levels::ROLLOUT.to_string(),
                     kind: kinds::ROLLOUT.to_string(),
                     display_name: None,
                     ply_depth: None,
-                    rollout: Some(RolloutParams {
-                        trials: ROLLOUT_DEFAULT_TRIALS,
-                        truncation: ROLLOUT_DEFAULT_TRUNCATION,
-                        variance_reduction: true,
-                        // Full rollout plays 1-ply decisions (XG convention:
-                        // 1-ply = raw NN) for both checker and cube.
-                        checker_ply: Some(1),
-                        cube_ply: Some(1),
-                    }),
+                    rollout: Some(rollout_params(&self.full_rollout)),
                     methods: None,
                     configurable: true,
                     supports_progress: true,
@@ -431,8 +353,8 @@ impl EnginePool {
             return Ok(Arc::clone(handle));
         }
         // Construction happens under the map lock: concurrent first
-        // requests for the same level must not double-load 15 weight
-        // files, and MAX_PARALLEL=1 makes contention theoretical.
+        // requests for the same level must not load the model twice, and
+        // MAX_PARALLEL=1 makes contention theoretical.
         let handle = Arc::new(self.construct(level_id, rollout_options.as_ref())?);
         handles.insert(cache_key, Arc::clone(&handle));
         Ok(handle)
@@ -451,9 +373,12 @@ impl EnginePool {
                         "level {level_id:?} is not configurable"
                     ))));
                 }
-                serde_json::from_value::<RolloutOptions>(value.clone())
-                    .map(Some)
-                    .map_err(|e| EngineGetError::Level(LevelError::InvalidOptions(e.to_string())))
+                let parsed = serde_json::from_value::<RolloutOptions>(value.clone())
+                    .map_err(|e| EngineGetError::Level(LevelError::InvalidOptions(e.to_string())))?;
+                parsed
+                    .validate()
+                    .map_err(|message| EngineGetError::Level(LevelError::InvalidOptions(message)))?;
+                Ok(Some(parsed))
             }
         }
     }
@@ -463,24 +388,18 @@ impl EnginePool {
         level_id: &str,
         options: Option<&RolloutOptions>,
     ) -> Result<EngineHandle, EngineGetError> {
-        let mut rollout = self.capi.rollout_config_defaults();
-        let (kind, n_plies, supports_cancel) = match level_id {
-            levels::PLY_1 => (KIND_PLY, 1, false),
-            levels::PLY_2 => (KIND_PLY, 2, false),
-            levels::PLY_3 => (KIND_PLY, 3, false),
-            levels::PLY_4 => (KIND_PLY, 4, false),
-            levels::ROLLER_2T => {
-                apply_preset(&mut rollout, &PRESET_2T);
-                (KIND_ROLLOUT, 0, true)
-            }
-            levels::ROLLER_3T => {
-                apply_preset(&mut rollout, &PRESET_3T);
-                (KIND_ROLLOUT, 0, true)
-            }
+        // Ply handles never read the rollout block; it still has to be a
+        // well-formed one. Rollout handles start from what the engine says
+        // the level is, so the config passed is the config reported.
+        let (kind, n_plies, rollout, supports_cancel) = match level_id {
+            levels::PLY_1 => (KIND_PLY, 1, self.capi.rollout_config_defaults(), false),
+            levels::PLY_2 => (KIND_PLY, 2, self.capi.rollout_config_defaults(), false),
+            levels::PLY_3 => (KIND_PLY, 3, self.capi.rollout_config_defaults(), false),
+            levels::PLY_4 => (KIND_PLY, 4, self.capi.rollout_config_defaults(), false),
+            levels::ROLLER_2T => (KIND_ROLLOUT, 0, self.roller_2t, true),
+            levels::ROLLER_3T => (KIND_ROLLOUT, 0, self.roller_3t, true),
             levels::ROLLOUT => {
-                rollout.n_trials = ROLLOUT_DEFAULT_TRIALS as c_int;
-                rollout.truncation_depth = ROLLOUT_DEFAULT_TRUNCATION as c_int;
-                rollout.ultra_late_threshold = ULTRA_LATE_DISABLED;
+                let mut rollout = self.full_rollout;
                 if let Some(opts) = options {
                     if let Some(trials) = opts.trials {
                         rollout.n_trials = trials as c_int;
@@ -488,32 +407,19 @@ impl EnginePool {
                     if let Some(truncation) = opts.truncation {
                         rollout.truncation_depth = truncation as c_int;
                     }
-                    if let Some(vr) = opts.variance_reduction {
-                        rollout.enable_vr = vr as c_int;
-                    }
                     if let Some(seed) = opts.seed {
                         rollout.seed = seed;
                     }
                 }
-                (KIND_ROLLOUT, 0, true)
+                (KIND_ROLLOUT, 0, rollout, true)
             }
             other => {
                 return Err(EngineGetError::Level(LevelError::UnknownLevel(other.to_string())))
             }
         };
 
-        let path_ptrs: Vec<*const std::ffi::c_char> =
-            self.weights.paths.iter().map(|p| p.as_ptr()).collect();
         let config = EngineConfig {
-            strategy_type: self.weights.strategy_type.as_ptr(),
-            weight_paths: path_ptrs.as_ptr(),
-            hidden_sizes: self.weights.hidden_sizes.as_ptr(),
-            n_weights: self.weights.paths.len() as c_int,
-            bearoff_db_path: self
-                .weights
-                .bearoff
-                .as_ref()
-                .map_or(std::ptr::null(), |p| p.as_ptr()),
+            model_path: self.model.path.as_ptr(),
             kind,
             n_plies,
             rollout,
@@ -531,8 +437,12 @@ impl EnginePool {
         };
         let config_summary = if kind == KIND_ROLLOUT {
             format!(
-                "Trials={} Trunc={} Decision={}ply Cube={}ply Threads={threads}",
-                rollout.n_trials, rollout.truncation_depth, rollout.decision_ply, rollout.cube.ply,
+                "Trials={} Trunc={} Decision={}ply Cube={}ply Seed={} Threads={threads}",
+                rollout.n_trials,
+                rollout.truncation_depth,
+                rollout.decision_ply,
+                rollout.cube_ply,
+                rollout.seed,
             )
         } else {
             format!("Plies={n_plies} Threads={threads}")
@@ -556,22 +466,17 @@ pub enum EngineGetError {
     Create(CapiError),
 }
 
-fn apply_preset(config: &mut RolloutConfig, preset: &RolloutPreset) {
-    config.n_trials = preset.n_trials;
-    config.truncation_depth = preset.truncation_depth;
-    config.decision_ply = preset.decision_ply;
-    if preset.truncation_ply != PRESET_INHERIT {
-        config.truncation_ply = preset.truncation_ply;
+/// A resolved rollout config as the protocol describes one. Every field is
+/// concrete because it came from `Capi::rollout_level_params`.
+fn rollout_params(config: &RolloutConfig) -> RolloutParams {
+    RolloutParams {
+        trials: config.n_trials as u32,
+        truncation: config.truncation_depth as u32,
+        // Stage 13 rollouts are variance-reduced by construction.
+        variance_reduction: true,
+        checker_ply: Some(config.decision_ply as u32),
+        cube_ply: Some(config.cube_ply as u32),
     }
-    config.late_ply = preset.late_ply;
-    config.late_threshold = preset.late_threshold;
-    if preset.cube_ply != PRESET_UNSET {
-        config.cube.ply = preset.cube_ply;
-    }
-    if preset.cube_late_ply != PRESET_UNSET {
-        config.cube_late.ply = preset.cube_late_ply;
-    }
-    config.ultra_late_threshold = ULTRA_LATE_DISABLED;
 }
 
 fn ply_level(id: &str, depth: u32) -> Level {
@@ -590,24 +495,13 @@ fn ply_level(id: &str, depth: u32) -> Level {
     }
 }
 
-fn roller_level(id: &str, kind: &str, display_name: &str, preset: &RolloutPreset) -> Level {
+fn roller_level(id: &str, kind: &str, display_name: &str, config: &RolloutConfig) -> Level {
     Level {
         id: id.to_string(),
         kind: kind.to_string(),
         display_name: Some(display_name.to_string()),
         ply_depth: None,
-        rollout: Some(RolloutParams {
-            trials: preset.n_trials as u32,
-            truncation: preset.truncation_depth as u32,
-            variance_reduction: true,
-            checker_ply: Some(preset.decision_ply as u32),
-            // Unset cube ply resolves to the decision ply in the core.
-            cube_ply: Some(if preset.cube_ply != PRESET_UNSET {
-                preset.cube_ply as u32
-            } else {
-                preset.decision_ply as u32
-            }),
-        }),
+        rollout: Some(rollout_params(config)),
         methods: None,
         configurable: false,
         supports_progress: true,
@@ -650,10 +544,20 @@ mod tests {
     fn rollout_options_reject_unknown_keys() {
         let value = serde_json::json!({"trials": 360, "bogus": 1});
         assert!(serde_json::from_value::<RolloutOptions>(value).is_err());
-        let value = serde_json::json!({"trials": 360, "varianceReduction": false});
+        let value = serde_json::json!({"trials": 360, "varianceReduction": true});
         let options: RolloutOptions = serde_json::from_value(value).unwrap();
         assert_eq!(options.trials, Some(360));
-        assert_eq!(options.variance_reduction, Some(false));
+        assert_eq!(options.validate(), Ok(()));
+    }
+
+    #[test]
+    fn rollout_options_refuse_what_the_engine_cannot_do() {
+        let no_vr: RolloutOptions =
+            serde_json::from_value(serde_json::json!({"varianceReduction": false})).unwrap();
+        assert!(no_vr.validate().unwrap_err().contains("varianceReduction"));
+        let no_trials: RolloutOptions =
+            serde_json::from_value(serde_json::json!({"trials": 0})).unwrap();
+        assert!(no_trials.validate().is_err());
     }
 
     #[test]
